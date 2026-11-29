@@ -1,0 +1,5 @@
+# Probado con Python 3.14 
+numpy>=2.0           
+matplotlib>=3.8       
+imageio-ffmpeg>=0.5   
+ipykernel>=6.0        

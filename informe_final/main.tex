@@ -1,0 +1,259 @@
+﻿\documentclass[letterpaper, 10 pt, conference]{ieeeconf}
+
+\overrideIEEEmargins
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish, es-tabla, es-nodecimaldot, es-noshorthands]{babel}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+
+\usepackage{etoolbox}
+\usepackage{float}
+
+\graphicspath{{figuras/}}
+\raggedbottom
+
+% Etiquetas de la plantilla en español
+\makeatletter
+\def\fnum@table{TABLA~\thetable}
+\patchcmd{\abstract}{\textit{Abstract}}{\textit{Resumen}}{}{}
+\patchcmd{\thebibliography}{\section*{References}}{\section*{Referencias}}{}{}
+\makeatother
+
+\title{\LARGE \bf
+Navegación con Q-learning en un cuarto con obstáculos móviles
+}
+
+\author{Juan Rojas Ramírez y David Martinez Benavides}
+
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+\pagestyle{empty}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{abstract}
+En este proyecto entrenamos con Q-learning tabular a un agente que debe cruzar un cuarto de $8\times 8$ casillas sin chocar con cinco obstáculos que se mueven en cada paso. Comparamos dos agentes que solo se diferencian en lo que observan: un agente \emph{ciego}, que conoce únicamente su posición y orientación, y un agente con un \emph{radar} de dos luces que se encienden cuando hay un obstáculo cerca. Con el mismo entrenamiento, el agente ciego aprendió el camino más corto y llegó a la meta en el 44\,\% de los episodios de evaluación, mientras que el agente con radar llegó en el 56\,\%. Observamos que este último aprendió por sí solo a detenerse cuando detecta peligro al frente, un comportamiento que no programamos. En una prueba aislada, vimos además que lo aprendido por el agente con radar sigue sirviendo con un obstáculo más, pero no en cuartos de otro tamaño.
+\end{abstract}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introducción}
+
+En el aprendizaje por refuerzo un agente aprende a tomar decisiones por ensayo y error: actúa sobre un ambiente, recibe una recompensa y, con el tiempo, descubre qué acciones le convienen en cada situación \cite{sutton}. Uno de los métodos más sencillos para hacerlo es Q-learning \cite{watkins}, en el que el agente lleva una tabla con el valor esperado de cada acción en cada estado y la va corrigiendo con su propia experiencia.
+
+En este proyecto aplicamos Q-learning a un problema de navegación. Un agente empieza en la esquina superior izquierda de un cuarto de $8\times 8$ y debe llegar a la esquina inferior derecha. En el cuarto hay cinco obstáculos que cambian de posición en cada paso; si alguno ocupa la casilla del agente, el episodio termina. El agente solo puede girar a la izquierda, girar a la derecha o avanzar una casilla.
+
+Lo que hace interesante el problema es que el peligro cambia todo el tiempo. Un agente que no ve los obstáculos solo puede aprender una ruta fija y esperar tener suerte. Desde su punto de vista el problema es parcialmente observable: parte del estado real (la posición de los obstáculos) le es desconocido \cite{kaelbling}. Esto nos llevó a la pregunta central del trabajo: ¿cuánto mejora el agente si le damos un poco de información sobre el peligro?
+
+Para responderla, definimos el ambiente, las acciones y las recompensas, y entrenamos dos agentes con los mismos hiperparámetros: uno ciego y otro con un radar de dos luces. También implementamos el guardado y la carga de la Q-tabla, para poder reutilizar los agentes entrenados. Finalmente, como prueba aislada, revisamos qué pasa con el agente con radar ya entrenado cuando el ambiente cambia.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Metodología}
+
+\subsection{Ambiente}
+
+El cuarto es una cuadrícula de $8\times 8$ indexada por fila y columna (Fig.~\ref{fig:ambiente}). El agente empieza en la casilla $(0,0)$ mirando al norte y la meta está en $(7,7)$. Al inicio de cada episodio se ubican cinco obstáculos en casillas distintas, sin ocupar el inicio ni la meta.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.55\linewidth]{fig_ambiente.png}
+    \caption{Estado inicial de un episodio. El agente (triángulo) empieza en $(0,0)$ mirando al norte, los obstáculos son los círculos azules y la meta es la casilla verde.}
+    \label{fig:ambiente}
+\end{figure}
+
+En cada paso, al mismo tiempo que el agente actúa, cada obstáculo se queda quieto o se mueve a una casilla vecina libre, al azar. En una primera versión habíamos pensado que los obstáculos se reubicaran en cualquier casilla del tablero. Sin embargo, nos dimos cuenta de que en ese caso la probabilidad de chocar en cada paso sería la misma sin importar lo que hiciera el agente, y observar los obstáculos no serviría de nada. Con el movimiento a casillas vecinas, la posición actual de un obstáculo sí dice algo sobre dónde estará en el siguiente paso.
+
+\subsection{Acciones y recompensas}
+
+El agente tiene tres acciones, disponibles en cualquier estado: girar 90° a la izquierda, girar 90° a la derecha y avanzar una casilla en la dirección en la que mira. Si avanzar lo sacaría del tablero, se queda en su lugar. Las recompensas se resumen en la Tabla~\ref{tab:recompensas}. El costo de $-1$ por paso busca que el agente no se demore sin necesidad, y la penalización por la pared desalienta intentos inútiles. Además, los episodios se cortan a los 200 pasos.
+
+\begin{table}[H]
+\centering
+\caption{Recompensas del ambiente.}
+\label{tab:recompensas}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Situación} & \textbf{Recompensa} & \textbf{¿Termina?} \\
+\midrule
+Llega a la meta & $+100$ & Sí \\
+Un obstáculo ocupa su casilla & $-100$ & Sí \\
+Avanza contra la pared & $-5$ & No \\
+Cualquier otro paso & $-1$ & No \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Estados de los dos agentes}
+
+El \textbf{agente ciego} observa solo su posición y su orientación, $s=(f,c,d)$, lo que da $8\times 8\times 4=256$ estados.
+
+El \textbf{agente con radar} observa lo mismo más dos luces binarias (Fig.~\ref{fig:radar}). Para diseñarlas pensamos de dónde puede venir el peligro según la acción. Si el agente gira, se queda en su casilla, y solo puede alcanzarlo un obstáculo que esté en una de sus cuatro vecinas; esa es la zona de la \emph{luz de quedarse}. Si avanza, puede chocar con un obstáculo que esté en la casilla del frente o en alguna de sus vecinas; esa es la zona de la \emph{luz de avanzar}. Así el estado pasa a ser $s=(f,c,d,\ell_q,\ell_a)$, con $256\times 4=1\,024$ estados.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\linewidth]{fig_zonas_radar.png}
+    \caption{Zonas que vigila cada luz del radar cuando el agente mira al este. La luz se enciende si hay al menos un obstáculo en las casillas sombreadas.}
+    \label{fig:radar}
+\end{figure}
+
+\subsection{Q-learning}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.85\textwidth]{learning.png}
+    \caption{Porcentaje de episodios que llegan a la meta y recompensa por episodio durante el entrenamiento (promedio móvil de 500 episodios). Las curvas incluyen la exploración.}
+    \label{fig:aprendizaje}
+\end{figure*}
+
+Ambos agentes usan Q-learning tabular. La Q-tabla empieza vacía (todos los valores en cero) y, después de cada paso, se actualiza con
+\begin{equation}
+Q(s,a) \leftarrow (1-\alpha)\,Q(s,a) + \alpha\left[r + \gamma \max_{a'} Q(s',a')\right].
+\end{equation}
+Si el episodio terminó por meta o por choque, no se suma el valor futuro. Si terminó por el límite de pasos, sí se suma, porque en ese caso el episodio se corta pero el agente no llegó a un estado final.
+
+Para escoger las acciones usamos la estrategia $\epsilon$-greedy: con probabilidad $\epsilon$ el agente explora con una acción al azar, y en otro caso escoge la de mayor valor. El valor de $\epsilon$ empieza en 1 y se reduce al final de cada episodio. Los hiperparámetros (Tabla~\ref{tab:hiper}) son los mismos para los dos agentes, de modo que la única diferencia entre ellos es lo que observan. Escogimos un $\alpha$ pequeño porque los obstáculos hacen que una misma acción a veces salga bien y a veces mal, y un $\gamma$ alto porque la meta está a varios pasos de distancia.
+
+\begin{table}[H]
+\centering
+\caption{Hiperparámetros del entrenamiento (iguales para ambos agentes).}
+\label{tab:hiper}
+\begin{tabular}{lc}
+\toprule
+\textbf{Parámetro} & \textbf{Valor} \\
+\midrule
+Tasa de aprendizaje $\alpha$ & 0.05 \\
+Factor de descuento $\gamma$ & 0.99 \\
+$\epsilon$ inicial / mínimo & 1.0 / 0.01 \\
+Decaimiento de $\epsilon$ por episodio & 0.99994 \\
+Episodios de entrenamiento & 80\,000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Q-tabla de cada agente se guarda en un archivo CSV, con una fila por estado y una columna por acción. Al ejecutar el programa, si la tabla ya existe se carga y el agente queda listo sin volver a entrenar.
+
+\subsection{Evaluación}
+
+Evaluamos cada agente sin exploración ($\epsilon=0$) en 5\,000 episodios. Usamos la misma semilla para los dos, de modo que ambos enfrentan las mismas posiciones iniciales de los obstáculos. Medimos el porcentaje de episodios que terminan en la meta y en choque, los pasos promedio y la recompensa promedio.
+
+Como prueba aislada, tomamos el agente con radar ya entrenado y, sin reentrenarlo, lo evaluamos en tres variantes del ambiente: un cuarto más pequeño ($5\times 5$ con 3 obstáculos), el mismo cuarto con un obstáculo más ($8\times 8$ con 6) y un cuarto más grande ($10\times 10$ con 7).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Resultados}
+
+\subsection{Aprendizaje}
+
+La Fig.~\ref{fig:aprendizaje} muestra cómo evolucionan los dos agentes durante el entrenamiento. Al principio se comportan casi igual, porque todavía exploran mucho. Después, el agente con radar se separa del ciego y sigue mejorando, mientras que el ciego se estanca. Nos pareció razonable: con lo poco que observa, el agente ciego llega pronto al límite de lo que puede aprender.
+
+\subsection{Desempeño}
+
+La Tabla~\ref{tab:resultados} resume la evaluación. El agente con radar llega a la meta en el 56.4\,\% de los episodios, frente al 44.2\,\% del agente ciego, y su recompensa promedio pasa de $-21.7$ a $-2.3$. Ningún episodio terminó por el límite de pasos. El agente con radar usa en promedio unos cinco pasos más; como veremos, esto se debe a que a veces se detiene cuando detecta peligro.
+
+\begin{table}[H]
+\centering
+\caption{Resultados en 5\,000 episodios de evaluación.}
+\label{tab:resultados}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Agente} & \textbf{Meta} & \textbf{Choque} & \textbf{Pasos} & \textbf{Recompensa} \\
+\midrule
+Ciego & 44.2\,\% & 55.8\,\% & 11.0 & $-21.7$ \\
+Radar & 56.4\,\% & 43.6\,\% & 16.1 & $-2.3$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comportamiento aprendido}
+
+El agente ciego aprendió una sola ruta: girar a la derecha, avanzar por el borde superior, girar de nuevo y bajar por el borde derecho (Fig.~\ref{fig:trayectorias}, izquierda). La sigue siempre, sin importar dónde estén los obstáculos. El agente con radar parte de la misma ruta, pero la ajusta: en el episodio de la Fig.~\ref{fig:trayectorias} (derecha) se detiene unos pasos girando en su lugar mientras hay obstáculos cerca del frente, y luego continúa hasta la meta.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\linewidth]{trajectories.png}
+    \caption{Izquierda: ruta aprendida por el agente ciego (en un cuarto sin obstáculos, para ver el recorrido completo). Derecha: un episodio del agente con radar que llega a la meta.}
+    \label{fig:trayectorias}
+\end{figure}
+
+Para entender mejor ese comportamiento, contamos con qué frecuencia el agente con radar decide avanzar según sus luces (Fig.~\ref{fig:uso}). Cuando solo está encendida la luz de avanzar, avanza apenas el 2\,\% de las veces: prefiere girar y esperar a que el obstáculo se aleje. En cambio, cuando solo está encendida la luz de quedarse, avanza en la mayoría de los casos, como si buscara alejarse del peligro. Ninguna de estas reglas la programamos; el agente las aprendió a partir de las recompensas.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\linewidth]{fig_uso_radar.png}
+    \caption{Porcentaje de decisiones en que el agente con radar avanza, según las luces encendidas.}
+    \label{fig:uso}
+\end{figure}
+
+Para mostrar estas diferencias, el programa genera además un video en el que los dos agentes juegan lado a lado los mismos episodios. Como los obstáculos se mueven igual en ambos lados, la única diferencia está en la decisión de cada agente: en varios episodios el agente ciego choca siguiendo su ruta fija, mientras que el agente con radar espera o cambia de camino y llega a la meta.
+
+\subsection{¿Dónde fallan los agentes?}
+
+La Fig.~\ref{fig:choques} muestra dónde ocurren los choques. Los del agente ciego se reparten a lo largo de su ruta fija. Los del agente con radar son menos y están más dispersos, pero muchos se concentran en la casilla inicial. Creemos que esto pasa porque al comenzar el agente suele esperar cuando hay obstáculos cerca, y a veces uno termina entrando a su casilla. Además, algunos episodios son imposibles de salvar para cualquiera de los dos agentes: si un obstáculo empieza justo al lado del inicio, puede alcanzar al agente en el primer paso.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\linewidth]{fig_choques.png}
+    \caption{Número de choques en cada casilla durante la evaluación. El recuadro verde marca la meta.}
+    \label{fig:choques}
+\end{figure}
+
+\subsection{Prueba aislada: cambios en el ambiente}
+
+La Tabla~\ref{tab:generalizacion} muestra los resultados. Con un obstáculo más en el mismo cuarto, el agente sigue funcionando razonablemente, aunque llega menos veces a la meta: conoce todos los estados y solo aumentó el peligro. En cambio, al cambiar el tamaño del cuarto falla casi por completo.
+
+\begin{table}[H]
+\centering
+\caption{Agente con radar entrenado en $8\times 8$ con 5 obstáculos, evaluado sin reentrenar en otros ambientes.}
+\label{tab:generalizacion}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Ambiente} & \textbf{Meta} & \textbf{Choque} \\
+\midrule
+$8\times 8$, 5 obst. (original) & 56.4\,\% & 43.6\,\% \\
+$5\times 5$, 3 obst. & 0.0\,\% & 100\,\% \\
+$8\times 8$, 6 obst. & 48.0\,\% & 52.0\,\% \\
+$10\times 10$, 7 obst. & 8.5\,\% & 91.5\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Fig.~\ref{fig:rutas12} muestra por qué. En el cuarto de $5\times 5$ el agente avanza por el borde superior como en el cuarto original, pero al llegar a la última columna sigue intentando avanzar contra la pared, porque en $8\times 8$ en esa casilla todavía le faltaba camino. En el de $10\times 10$ baja por la columna 7, como si la meta siguiera en $(7,7)$, y luego se mueve casi al azar por la zona que nunca vio.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\linewidth]{generalization_routes.png}
+    \caption{Ruta del agente con radar, entrenado en $8\times 8$, en cuartos de $5\times 5$ (izquierda) y $10\times 10$ (derecha) sin obstáculos.}
+    \label{fig:rutas12}
+\end{figure}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Discusión}
+
+Uno de los resultados que más nos llamó la atención fue que el agente ciego, sin que nadie se lo dijera, encontró la ruta más corta. Al principio esperábamos que intentara una ruta más ``diagonal'', pero en esta cuadrícula eso exige girar en cada esquina, y cada giro cuesta un paso más expuesto a los obstáculos. La ruta por los bordes solo necesita dos giros. Como el agente ciego no puede esquivar nada, lo mejor que puede hacer es minimizar el tiempo que pasa en el tablero, y eso fue justamente lo que aprendió.
+
+La mejora del agente con radar muestra que la información que se incluye en el estado importa mucho. Como los dos agentes se entrenaron igual, atribuimos la diferencia a las dos luces. Nos pareció importante que el radar no mira cualquier casilla, sino justo las casillas desde donde un obstáculo puede alcanzar al agente en el siguiente paso. Esta información solo es útil porque los obstáculos se mueven de a una casilla; si se reubicaran al azar en todo el tablero, el radar no ayudaría.
+
+También aprendimos que los hiperparámetros pueden cambiar el comportamiento del agente de formas inesperadas. En pruebas preliminares con $\gamma=0.9$, el agente ciego aprendió a quedarse en la esquina inicial en vez de buscar la meta. Con ese factor de descuento, la recompensa de la meta, que está lejos, pesaba muy poco, y un choque lejano también. Con $\gamma=0.99$ el agente sí valoró llegar a la meta.
+
+La prueba aislada de cambiar el ambiente nos mostró una limitación importante de Q-learning tabular. La tabla guarda qué hacer en cada casilla de un cuarto concreto, con la meta en un lugar fijo. Si el cuarto cambia de tamaño, la meta queda en otra posición y lo aprendido deja de servir, incluso en un cuarto más pequeño cuyas casillas el agente ya conocía. Con un obstáculo más en el mismo cuarto, en cambio, la política sigue siendo útil porque el problema es básicamente el mismo.
+
+El agente con radar no llega al 100\,\%. Las luces solo indican si hay peligro, no cuántos obstáculos hay ni hacia dónde se mueven, y cuando ambas están encendidas no existe una acción segura. Además, entrenamos cada agente con una sola semilla, por lo que sería bueno repetir el experimento varias veces para ver qué tanto varían los resultados. Como trabajo futuro, se podría probar un radar más detallado, por ejemplo uno que cuente los obstáculos, teniendo en cuenta que la tabla crecería rápido.
+
+\section{Conclusiones}
+
+Q-learning tabular permitió que un agente aprendiera a cruzar un cuarto con obstáculos móviles sin que le programáramos ninguna estrategia. El agente ciego aprendió la ruta más corta y llegó a la meta en el 44\,\% de los casos. Al agregar dos luces de peligro al estado, el éxito subió al 56\,\% y el agente aprendió a esperar cuando había peligro al frente. En una prueba aislada, lo aprendido por el agente con radar siguió funcionando con un obstáculo más, pero no se transfirió a cuartos de otro tamaño. Nos quedamos con la idea de que, en aprendizaje por refuerzo, decidir qué observa el agente es tan importante como el algoritmo con el que aprende.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{thebibliography}{99}
+
+\bibitem{sutton} R. S. Sutton and A. G. Barto, \emph{Reinforcement Learning: An Introduction}, 2nd ed. Cambridge, MA: MIT Press, 2018.
+\bibitem{watkins} C. J. C. H. Watkins and P. Dayan, ``Q-learning,'' \emph{Machine Learning}, vol. 8, no. 3--4, pp. 279--292, 1992.
+\bibitem{kaelbling} L. P. Kaelbling, M. L. Littman, and A. R. Cassandra, ``Planning and acting in partially observable stochastic domains,'' \emph{Artificial Intelligence}, vol. 101, no. 1--2, pp. 99--134, 1998.
+
+\end{thebibliography}
+
+\end{document}

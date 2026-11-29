@@ -1,0 +1,19 @@
+# Entorno virtual
+venv/
+.venv/
+
+# Plantilla del informe
+informe_template/
+
+# Material de contexto
+context/
+
+# Resultados generados (figuras, Q-tablas, tablas, video)
+results/
+
+# Figuras temporales para el informe
+figuras_reporte/
+
+# Laboratorio de conceptos y sus archivos generados
+laboratorio_conceptos.ipynb
+lab_salidas/
